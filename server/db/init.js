@@ -2,6 +2,8 @@
 // Location: chess-master/server/db/init.js
 
 const { Pool } = require('pg');
+const { initVariantTables } = require('./variantTables');
+const { seedCardDefinitions } = require('./seedCards');
 
 // ===========================================
 // Database Connection Pool
@@ -86,6 +88,12 @@ const initDatabase = async () => {
       CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
     `);
     console.log('  ✓ Indexes created');
+
+    // Initialize variant tables
+    await initVariantTables();
+
+    // Seed card definitions
+    await seedCardDefinitions();
 
     console.log('✅ Database initialized successfully');
   } catch (err) {
