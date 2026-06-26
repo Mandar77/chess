@@ -87,12 +87,30 @@ const initDatabase = async () => {
     `);
     console.log('  ✓ Indexes created');
 
-    console.log('✅ Database initialized successfully');
+    console.log('✅ Core database initialized successfully');
   } catch (err) {
     console.error('❌ Database initialization error:', err.message);
     throw err;
   } finally {
     client.release();
+  }
+
+  // ===========================================
+  // Optional: UNO X CHESS variant tables + card seed
+  // ===========================================
+  // Isolated and FAILURE-TOLERANT: variant init is required lazily here (not at
+  // module load) to break the init <-> variantTables circular require, and any
+  // failure is logged and swallowed so a variant problem can NEVER take down
+  // classic chess (DESIGN PRINCIPLE #5). The core boot above has already succeeded
+  // by this point.
+  try {
+    const { initVariantTables } = require('./variantTables');
+    await initVariantTables();
+  } catch (variantErr) {
+    console.error(
+      '⚠️  UNO X CHESS variant initialization failed (classic chess unaffected):',
+      variantErr.message
+    );
   }
 };
 
