@@ -1,7 +1,7 @@
 // File: client/src/components/MainMenu.js
 
 import React, { useState } from 'react';
-import { User, LogIn, LogOut, Users, Bot, History, Globe, Settings, Clock, X, Play } from 'lucide-react';
+import { User, LogIn, LogOut, Users, Bot, History, Globe, Settings, Clock, X, Play, Sparkles } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import LoginModal from './LoginModal';
 import SettingsModal from './SettingsModal';
@@ -20,6 +20,11 @@ const GameSetupModal = ({ mode, difficulty, onStart, onClose }) => {
     if (mode === 'ai') return `vs Computer (${difficulty})`;
     if (mode === 'local') return 'vs Friend (Local)';
     if (mode === 'online') return 'Online Match';
+    if (mode === 'uno') {
+      return difficulty
+        ? `🃏 UNO X CHESS — vs Computer (${difficulty})`
+        : '🃏 UNO X CHESS — vs Friend (Local)';
+    }
     return 'New Game';
   };
 
@@ -72,16 +77,19 @@ const MainMenu = ({ onStartGame, onViewHistory, socket }) => {
   const { user, logout, loading } = useAuth();
   const [showLogin, setShowLogin] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
-  const [gameSetup, setGameSetup] = useState(null); // { mode, difficulty }
+  const [gameSetup, setGameSetup] = useState(null); // { mode, difficulty, opponent? }
 
-  const handleGameSelect = (mode, difficulty = null) => {
-    setGameSetup({ mode, difficulty });
+  const handleGameSelect = (mode, difficulty = null, opponent = null) => {
+    setGameSetup({ mode, difficulty, opponent });
   };
 
   const handleStartGame = (timeControl) => {
     onStartGame({
       mode: gameSetup.mode,
       difficulty: gameSetup.difficulty,
+      // `opponent` ('ai' | 'local') is only meaningful for UNO mode; VariantController
+      // maps it onto the underlying GameScreen base mode. Harmless for other modes.
+      opponent: gameSetup.opponent,
       timeControl: timeControl // in minutes
     });
     setGameSetup(null);
@@ -193,6 +201,37 @@ const MainMenu = ({ onStartGame, onViewHistory, socket }) => {
           <Globe size={20} /> Play Online
           {!user && <span className="text-xs opacity-75">(Login required)</span>}
         </button>
+
+        {/* ===== UNO X CHESS (alternate game mode) ===== */}
+        <div className="space-y-2 pt-2 border-t border-white/10">
+          <p className="text-slate-300 text-sm font-medium flex items-center gap-2">
+            <Sparkles size={16} className="text-fuchsia-400" /> 🃏 UNO X CHESS
+            <span className="text-xs text-slate-500 font-normal">— chess with chaos cards</span>
+          </p>
+          <div className="grid grid-cols-3 gap-2">
+            {[
+              { diff: 'easy', emoji: '🌱' },
+              { diff: 'medium', emoji: '🔥' },
+              { diff: 'hard', emoji: '💀' }
+            ].map(({ diff, emoji }) => (
+              <button
+                key={diff}
+                onClick={() => handleGameSelect('uno', diff, 'ai')}
+                className="py-3 rounded-lg font-medium transition flex flex-col items-center gap-1 bg-gradient-to-br from-fuchsia-600 to-purple-700 hover:opacity-90 text-white"
+                title={`UNO X CHESS vs Computer (${diff})`}
+              >
+                <span className="text-lg">{emoji}</span>
+                <span className="text-xs capitalize">{diff}</span>
+              </button>
+            ))}
+          </div>
+          <button
+            onClick={() => handleGameSelect('uno', null, 'local')}
+            className="w-full py-3 bg-gradient-to-r from-fuchsia-600 to-pink-600 text-white rounded-lg font-medium hover:opacity-90 transition flex items-center justify-center gap-2"
+          >
+            <Users size={20} /> UNO X CHESS vs Friend (Local)
+          </button>
+        </div>
 
         {/* Game History */}
         {user && (

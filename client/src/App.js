@@ -7,6 +7,7 @@ import MainMenu from './components/MainMenu';
 import GameScreen from './components/GameScreen';
 import GameHistory from './components/GameHistory';
 import OnlineGame from './components/OnlineGame';
+import VariantController from './components/VariantController';
 import { AuthProvider } from './context/AuthContext';
 
 // ===========================================
@@ -87,6 +88,8 @@ function App() {
     setGameConfig(config);
     if (config.mode === 'online') {
       setScreen('online');
+    } else if (config.mode === 'uno') {
+      setScreen('uno');
     } else {
       setScreen('game');
     }
@@ -149,6 +152,13 @@ function App() {
         {screen === 'online' && socket && (
           <OnlineGame
             socket={socket}
+            config={gameConfig}
+            onBack={goToMenu}
+          />
+        )}
+
+        {screen === 'uno' && gameConfig && (
+          <VariantController
             config={gameConfig}
             onBack={goToMenu}
           />
