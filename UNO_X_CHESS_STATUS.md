@@ -1,137 +1,101 @@
-# UNO X CHESS — Implementation Status
+# Chess Variants Platform — Status
 
 > Working branch: **`feature/uno-chess`** (off `main`). Nothing pushed yet.
-> Last updated: 2026-07-22. Status: M0–M7 implemented + reviewed; ready for manual verification.
+> Last updated: 2026-07-22. Status: **platform + all 9 variants implemented & unit-tested; pending manual (in-browser) verification.**
 
-UNO X CHESS is an optional game mode layered on top of the existing chess app via
-**composition, not forks**. Classic chess is untouched and carries near-zero overhead.
+What began as "add UNO X CHESS" became a **Chess Variants Platform**: every game
+mode is an isolated plugin. Adding a variant is one folder + one line in the registry
+— no changes to the host, the chess engine, or other variants.
 
-## Architecture (decided, grounded in the real code)
-
-```
-App.js (mode==='uno')
-  └─ VariantController        owns deck/hand/effect state; renders card UI as a
-       └─ GameScreen          SIBLING of the board; passes moveMiddleware down (M5)
-            └─ chessLogic.js   the chess engine — SOURCE OF TRUTH, never edited
-```
-
-- **Chess engine stays authoritative.** Cards compute *directives*; the engine
-  applies moves. The single move funnel is `executeMove`/`finishMove` in
-  `GameScreen.js` (lines ~119–153) — that is where `moveMiddleware` hooks in (M5).
-- **Effects are modular, no switch.** Each card behaviour is one object in
-  `client/src/variant/cardEffects/`, registered by `effect_json.kind` in a Map.
-  Adding a card = a row in `server/db/cardDefinitions.js` (+ a handler only if the
-  `kind` is new).
-- **Card catalog has one source of truth:** the DB (seeded from
-  `cardDefinitions.js`), fetched by the client via `GET /api/games/cards`.
-
-## Scope decisions for this pass
-
-- **Local + AI only.** Online UNO is deferred (the server is a pure move-relay with
-  no board; hidden/random card state would need a server-authority rewrite).
-- **AI plays normal chess, ignores cards.** Card effects still apply *to* it.
-- Copilot's broken `feature/uno-chess-phase-a` branch was **cherry-picked + fixed**,
-  not merged.
-
-## Done
-
-### M0 — Stop the bleeding (`c9a7844`)
-- Added missing `server/db/cardDefinitions.js` (11 cards) — `seedCards.js` required
-  it but it never existed → server crashed on boot (`MODULE_NOT_FOUND`). **Fixed.**
-- Seeding is idempotent (UPSERT) and **isolated** from core boot: variant init runs
-  in its own try/catch in `init.js` and can never `process.exit(1)` classic chess.
-- Schema fixes: `game_effects` scoped by `target_color` (not user id, since AI isn't
-  a user); idempotent per-column `games` migration.
-- Verified: require chain loads; boot fails gracefully on DB error, not variant code.
-
-### M1 — Game-mode selection (`642a897`)
-- MainMenu "🃏 UNO X CHESS" section (vs Computer / vs Friend); `App.js` routes
-  `mode:'uno'` → `VariantController` (currently a transparent pass-through to
-  GameScreen, so UNO plays exactly like classic chess).
-- Verified: client builds clean (CI=true, warnings-as-errors); bundle +452 B.
-
-### M2 — Effect-engine skeleton (`2b38679`)
-- `GET /api/games/cards` endpoint (public; before the `/:id` catch-all).
-- `CardEffect.js` hook interface; `effectEngine.js` registry + pure `mergePatch` +
-  turn-state + `applyCardOnPlay`. `bonus_moves` and `skip_opponent` fully implemented
-  (incl. "no same piece twice" veto); `reverse`/`trade_hands`/`movement_*`/`pawn_riot`
-  emit correct onPlay directives (engine wiring deferred to M6/M7).
-- **21 passing tests.** Run: `cd client && CI=true npx react-scripts test --watchAll=false src/variant`
-
-### M3–M7 — Deck, hand UI, middleware, card effects (`683667a` + fixes `b7775f1`)
-Authored in Google Antigravity, then reviewed and fixed.
-- `variant/deck.js`: seeded LCG PRNG, rarity-weighted deck (common×4 / uncommon×2 /
-  rare×1), `drawCard` with 5-card cap. **Catalog is passed in** (fetched from the
-  server), not imported — no client duplication.
-- `variant/cardEffects/movement.js`: Knight Fever / Tiny Queen / Pawn Riot via
-  `transformLegalMoves` + `onPlay`, post-processing the engine's moves (engine untouched).
-- `GameScreen.js`: `moveMiddleware` (before/after/transformLegalMoves) wired into
-  the `executeMove`/`finishMove` funnel; defaults keep classic chess identical.
-- `VariantController.js`: deck/hand/effect/turn state; fetches catalog from
-  `/api/games/cards` (loading spinner + error state); skip/reverse/trade directives.
-- `CardHand.js`, `ActiveEffectsDisplay.js`: hand + active-effect UI.
-
-**Review fixes applied (`b7775f1`):**
-1. finishMove evaluates terminal status against the **opponent of the mover** →
-   checkmate detected correctly mid bonus-move combo.
-2. Pawn Riot routes through the same terminal check (+ correct notation/history).
-3. Reverse control swap **deferred to the turn boundary** (no human lockout / AI
-   hijack in vs-AI).
-4. Trade Hands swaps via explicit setters (no nested setState / stale ref).
-6. Removed duplicated client `cardDefinitions.js`; catalog fetched from server.
-
-**37 tests passing.** Run: `cd client && CI=true npx react-scripts test --watchAll=false src/variant`
-
-## To-do (next milestones)
-
-| # | Milestone | Notes |
-|---|---|---|
-| **Verify** | Manual playthrough | Run the app; play each card type vs AI + local. Confirm classic chess + AI still normal. (Automated tests cover pure logic, not the React wiring.) |
-| **M8** | Persistence | Save/restore in-progress variant games (deck/hands/effects keyed to `game_id`); currently local-only, lost on refresh. |
-| **M9+** | Online | Extract a shared `useChessGame` hook (GameScreen↔OnlineGame are copy-paste twins) before online; make server authoritative for hands/deck. Fog of War flagged high-cost. |
-
-## Open design questions (carried forward)
-
-1. **Reverse under turn-authority (online).** Turn-altering cards desync client turn
-   from server `game.turn`; needs an authoritative `turnOverride` round-trip. (Local only for now → moot.)
-2. **Hidden/random state online** (hands, deck, teleport, Fog of War) needs server
-   authority — out of scope this pass.
-3. **Determinism vs `variant_seed`.** Initial deck = seeded (deterministic); server
-   reshuffle = random-but-persisted. Keep these distinct.
-4. **AI + cards.** AI ignores cards this pass; minimax also never promotes (watch
-   Chaos Promotion later).
-5. **Effect duration scoping.** Decrement per-side on that side's turn (schema now
-   supports it via `target_color`); define ply-vs-turn semantics when M6 wires it.
-6. **Hand-cap behaviour.** Current DB helper silently drops the oldest card at >5 —
-   confirm that's an intended rule before relying on it.
-
-## Files added/changed so far
+## Architecture
 
 ```
-server/db/cardDefinitions.js      (new)  card catalog — single source of truth
-server/db/seedCards.js            (fix)  idempotent UPSERT seed
-server/db/variantTables.js        (fix)  target_color scope, idempotent migration
-server/db/variantQueries.js       (fix)  effect queries by color; transaction note
-server/db/init.js                 (fix)  isolated, failure-tolerant variant init
-server/routes/games.js            (chg)  GET /api/games/cards
-client/src/App.js                 (chg)  route mode==='uno'
-client/src/components/MainMenu.js  (chg)  UNO X CHESS menu section
-client/src/components/VariantController.js  (new)  composition root
-client/src/variant/CardEffect.js            (new)  hook interface
-client/src/variant/effectEngine.js          (new)  registry + turn primitives
-client/src/variant/effectEngine.test.js     (new)  21 tests
-client/src/variant/cardEffects/*.js         (new)  one object per effect kind
+chessLogic.js  (chess engine — source of truth; ONE opt-in custom-piece hook)
+      ↑ generic hooks: moveMiddleware, victoryOverride, overlay slots, initialState
+components/GameScreen.js  (the single game loop; human + AI moves funnel through it)
+      ↑ driven by
+platform/VariantHost.js   (generic; knows NOTHING variant-specific; persists an
+                           opaque per-variant payload)
+      ↑ resolves via
+platform/variantRegistry.js  ← MainMenu renders one card per registered variant
+      ↑
+variants/{classic,uno,royale,zombie,randomizer,power,mayhem,party,chaos}/
+   each: index.js (metadata + rulebook + useRuntime) · rulebook.js · [logic + tests]
 ```
 
-## How to run / verify
+**Key contracts** (`platform/`):
+- `variantContract.js` — a variant is `{ id, name, icon, supportedGameTypes, rulebook,
+  useRuntime? }`; the runtime returns `{ moveMiddleware, getVictory, renderOverlay,
+  getPersistencePayload, boardFlipped/aiColor/pendingMoves }`. Normalisers fill
+  defaults so the host treats all variants uniformly.
+- `rulebookContract.js` + `RulebookModal.js` — one data contract, one generic renderer
+  (viewable in the setup modal and in-game via "How to Play").
+- `variantRegistry.js` — register/get/list, validated, **no if/else on ids**.
+- `hostPersistence.js` — variant-agnostic localStorage snapshot (opaque payload).
 
-```bash
-# Variant unit tests (21):
-cd client && CI=true npx react-scripts test --watchAll=false src/variant
+**Shared systems** (extracted only once ≥2 variants needed them):
+- `prng.js` — seeded LCG (UNO deck + all RNG variants).
+- `modifiers.js` — pure board/rule modifier catalog (Randomizer, Mayhem, Party, Chaos).
+- `composeMiddleware.js` — stacks conflict-free middleware contributions (Chaos).
 
-# Client compiles (warnings-as-errors):
-cd client && CI=true npm run build
+**The one engine change:** an opt-in **custom-piece registry** in `chessLogic.js`
+(`registerCustomPiece`). Defaults empty → classic/UNO/Royale/etc. are byte-for-byte
+unchanged (guarded by a test asserting a classic long-range queen check is unaffected).
+Zombie Chess uses it so check/checkmate correctly treat a zombie as adjacent-only.
 
-# Server require chain loads (no DB needed):
-node -e "require('./server/db/init'); require('./server/db/cardDefinitions'); console.log('ok')"
-```
+## The nine variants
+
+| # | Variant | Mechanic | Runtime seam used | Tests |
+|---|---------|----------|-------------------|-------|
+| 1 | **Classic** | standard chess | none (pure) | (covered by engine tests) |
+| 2 | **UNO X CHESS** | one rule-bending card per turn | before/after/transform + pendingMoves | 37 |
+| 3 | **Chess Royale** | board collapses 8→6→4→2 every 5 turns; last king alive | afterMove board-mutate, transform, victory | 19 |
+| 4 | **Zombie Chess** | captures rise as your zombies after 3 turns | custom piece + before/afterMove | 10 |
+| 5 | **Randomizer Chess** | previewed random event every 3 turns | afterMove + transform | (shared modifier tests) |
+| 6 | **Power Chess** | per-piece RPG abilities w/ cooldowns | transform + before/afterMove | 10 |
+| 7 | **Chess Mayhem** | random modifier every turn | afterMove + transform | (shared) |
+| 8 | **Party Chess** | vote on 3 modifiers every 4 turns | before/afterMove + overlay UI | 8 |
+| 9 | **Chaos Chess** | sandbox: toggle events/shrink/gravity/meteor | composeMiddleware + victory | 9 (compose) |
+
+Every variant ships a full rulebook (overview/objective/setup/turn-flow/mechanics/
+win/tips/known-interactions) and documents any rule reinterpretations + AI limits.
+
+**123 tests across 13 suites; production build clean.**
+
+Run tests: `cd client && CI=true npx react-scripts test --watchAll=false`
+Build:     `cd client && CI=true npm run build`
+
+## Rule decisions & reinterpretations (documented in each rulebook)
+
+- **Royale**: kings start on the first ring to collapse — relocate within 5 turns or
+  lose; both left on the rim → draw. Arena is centred.
+- **Zombie**: revived pieces come back as a generic zombie (king-move, worth 0)
+  controlled by the capturer; kings never zombify.
+- **Randomizer/Mayhem**: kings are never destroyed by events. Fog of War omitted
+  (needs a server-authoritative hidden board).
+- **Power**: Bishop "Heal" → **Cleanse** (capture-immunity, no debuff system exists);
+  Knight "Leap" → reach distance-2 ignoring blockers.
+- **Mayhem/Party (vs AI)**: rule modifiers that would target the AI are skipped
+  (the AI plays base chess and isn't rule-aware; enforcing one-sidedly is unfair).
+- **Chaos**: curated composable toggles rather than merging whole runtimes (avoids
+  cross-variant conflicts).
+
+## AI
+
+Per the brief, the AI is not made variant-aware. It plays standard chess in every
+mode; variant effects still apply to it where the board is real (Royale ring, Zombie
+board, board modifiers). Rule-movement variants document the limitation and, vs AI,
+avoid enforcing rules one-sidedly. A `VariantAI` hook is defined in the contract for
+future per-variant AI enhancement.
+
+## Not done / follow-ups
+
+- **Manual in-browser verification** of all 9 modes (unit tests cover pure logic, not
+  the live React wiring). This is the main remaining confidence gap.
+- **Chaos toggle UI**: `settingsSchema` is defined; a setup-modal renderer for the
+  toggles is a follow-up (defaults apply for now).
+- **Advanced UNO cards** (~20 from the brief: King Swap, Black Hole, Multiverse, …):
+  deferred; need new mechanics/engines.
+- **Online multiplayer**: still `OnlineGame` (classic only). Server-authoritative
+  variant state is a large future phase.
+- **AI variant-awareness**: optional `VariantAI` hook exists but is unused.
