@@ -20,9 +20,29 @@ import {
   moveToNotation
 } from '../utils/chessLogic';
 
-const GameScreen = ({ config, onBack }) => {
+const GameScreen = ({
+  config,
+  onBack,
+  moveMiddleware = {},
+  flipped = false,
+  aiColor = 'black',
+  pendingMoves = null,
+  onMovesApplied = null,
+  // Persistence hooks (used by the Variant Host for local/AI variant games).
+  // Defaults keep classic chess identical: fresh board, empty history, no callback.
+  initialGameState = null,
+  initialMoveHistory = null,
+  onStateChange = null,
+  onGameOver = null,
+  // Platform hooks (used by the Variant Host). Defaults keep classic chess identical.
+  victoryOverride = null, // (gameState, defaultStatus) => status | null
+  overlayTop = null,      // ReactNode rendered above the board
+  overlayBottom = null,   // ReactNode rendered below the board
+}) => {
   const { user } = useAuth();
-  const [gameState, setGameState] = useState(cloneGameState(INITIAL_GAME_STATE));
+  const [gameState, setGameState] = useState(
+    () => initialGameState || cloneGameState(INITIAL_GAME_STATE)
+  );
   const [selected, setSelected] = useState(null);
   const [validMoves, setValidMoves] = useState([]);
   const [gameOver, setGameOver] = useState(null);
@@ -30,7 +50,59 @@ const GameScreen = ({ config, onBack }) => {
   const [checkPos, setCheckPos] = useState(null);
   const [lastMove, setLastMove] = useState(null);
   const [promotionPending, setPromotionPending] = useState(null);
-  const [moveHistory, setMoveHistory] = useState([]);
+  const [moveHistory, setMoveHistory] = useState(() => initialMoveHistory || []);
+  const [vetoMessage, setVetoMessage] = useState(null);
+
+  // Notify the parent (Variant Host) whenever the chess state changes, so it can
+  // snapshot the combined game to localStorage. No-op for classic chess.
+  useEffect(() => {
+    if (onStateChange) {
+      onStateChange({ gameState, moveHistory });
+    }
+  }, [gameState, moveHistory, onStateChange]);
+
+  // Notify parent when the game ends (used to clear the persisted snapshot).
+  useEffect(() => {
+    if (gameOver && onGameOver) {
+      onGameOver(gameOver);
+    }
+  }, [gameOver, onGameOver]);
+
+  // Apply pending moves from variant cards (e.g. Pawn Riot). These are applied by
+  // the CURRENT player as part of playing the card (not their normal move), so they
+  // can only checkmate the OPPONENT — we run the same terminal check here. Notation
+  // is computed against the accumulating newState so batched advances read correctly
+  // (Fix #2, #5).
+  useEffect(() => {
+    if (pendingMoves && pendingMoves.length > 0) {
+      const newState = cloneGameState(gameState);
+      const moverColor = newState.turn;
+      const opponentColor = moverColor === 'white' ? 'black' : 'white';
+      const appliedNotations = [];
+
+      pendingMoves.forEach(m => {
+        const notation = moveToNotation(newState, m.from, m.to); // against mutating state
+        applyMoveToBoard(newState, m.from, m.to);
+        newState.moves.push({ from: m.from, to: m.to, notation });
+        appliedNotations.push(notation);
+      });
+
+      setGameState(newState);
+      setMoveHistory(prev => [...prev, ...appliedNotations]);
+
+      // Did the mass advance checkmate/stalemate the opponent?
+      const probeState = { ...newState, turn: opponentColor };
+      const status = getGameStatus(probeState);
+      if (status.over) {
+        setGameOver(status);
+        saveGame(newState, status);
+      }
+
+      if (onMovesApplied) {
+        onMovesApplied();
+      }
+    }
+  }, [pendingMoves, onMovesApplied]);
   
   // Timer state
   const initialTime = (config.timeControl || 10) * 60; // Convert minutes to seconds
@@ -49,7 +121,7 @@ const GameScreen = ({ config, onBack }) => {
 
     // Only run timer if game has started, not over, and not thinking (for AI)
     if (!gameStarted || gameOver || promotionPending) return;
-    if (config.mode === 'ai' && gameState.turn === 'black' && thinking) return;
+    if (config.mode === 'ai' && gameState.turn === aiColor && thinking) return;
 
     timerRef.current = setInterval(() => {
       if (gameState.turn === 'white') {
@@ -103,7 +175,7 @@ const GameScreen = ({ config, onBack }) => {
 
   // AI move
   useEffect(() => {
-    if (config.mode === 'ai' && gameState.turn === 'black' && !gameOver && !promotionPending && gameStarted) {
+    if (config.mode === 'ai' && gameState.turn === aiColor && !gameOver && !promotionPending && gameStarted) {
       setThinking(true);
       const timer = setTimeout(() => {
         const aiMove = getAIMove(gameState, config.difficulty);
@@ -117,6 +189,18 @@ const GameScreen = ({ config, onBack }) => {
   }, [gameState.turn, gameOver, promotionPending, config.mode, config.difficulty, gameStarted]);
 
   const executeMove = useCallback((from, to) => {
+    if (moveMiddleware.beforeMove) {
+      const check = moveMiddleware.beforeMove(gameState, from, to);
+      if (check && !check.allow) {
+        setVetoMessage(check.reason || 'Move not allowed by active card effect.');
+        setTimeout(() => setVetoMessage(null), 3000);
+        setSelected(null);
+        setValidMoves([]);
+        return;
+      }
+    }
+    setVetoMessage(null);
+
     // Start game on first move
     if (!gameStarted) {
       setGameStarted(true);
@@ -133,19 +217,52 @@ const GameScreen = ({ config, onBack }) => {
     }
     
     finishMove(newState, notation, from, to);
-  }, [gameState, gameStarted]);
+  }, [gameState, gameStarted, moveMiddleware]);
 
   const finishMove = (newState, notation, from, to) => {
-    newState.turn = newState.turn === 'white' ? 'black' : 'white';
     newState.moves.push({ from, to, notation });
-    
+
+    // The side that just moved (captured BEFORE any turn flip). A move can only
+    // ever checkmate/stalemate the OPPONENT of the mover, never the mover — so
+    // terminal status is always evaluated against the opponent, regardless of
+    // whether a card kept this turn open (bonus moves). This is what makes
+    // "checkmate immediately ends the game" hold mid-combo. (Fix #1)
+    const moverColor = newState.turn;
+    const opponentColor = moverColor === 'white' ? 'black' : 'white';
+
+    let turnEnded = true;
+    if (moveMiddleware.afterMove) {
+      const result = moveMiddleware.afterMove(newState, from, to);
+      if (result && result.turnEnded === false) {
+        turnEnded = false;
+      }
+    }
+
+    if (turnEnded) {
+      newState.turn = opponentColor;
+    }
+
     setGameState(newState);
     setMoveHistory(prev => [...prev, notation]);
     setLastMove({ from, to });
     setSelected(null);
     setValidMoves([]);
 
-    const status = getGameStatus(newState);
+    // Evaluate terminal status against the opponent of the mover. getGameStatus
+    // reads gameState.turn, so probe with a shallow clone set to the opponent
+    // (works whether or not the real turn was flipped above).
+    const probeState = { ...newState, turn: opponentColor };
+    const defaultStatus = getGameStatus(probeState);
+
+    // A variant may override win/draw detection (e.g. Royale "last king alive").
+    // It receives the engine's default status and returns a variant status or null
+    // to keep the default. Classic chess passes victoryOverride=null -> unchanged.
+    let status = defaultStatus;
+    if (victoryOverride) {
+      const overridden = victoryOverride(newState, defaultStatus);
+      if (overridden) status = overridden;
+    }
+
     if (status.over) {
       setGameOver(status);
       saveGame(newState, status);
@@ -212,10 +329,19 @@ const GameScreen = ({ config, onBack }) => {
 
   const handleBoardAction = useCallback((row, col, action, dragFrom) => {
     if (gameOver || thinking || promotionPending) return;
-    if (config.mode === 'ai' && gameState.turn === 'black') return;
+    if (config.mode === 'ai' && gameState.turn === aiColor) return;
+
+    // Helper to get moves and apply middleware transform
+    const getMiddlewareMoves = (fromSquare) => {
+      const baseMoves = getValidMoves(gameState, fromSquare);
+      if (moveMiddleware.transformLegalMoves) {
+        return moveMiddleware.transformLegalMoves(gameState, fromSquare, baseMoves);
+      }
+      return baseMoves;
+    };
 
     if (action === 'drop' && dragFrom) {
-      const moves = getValidMoves(gameState, dragFrom);
+      const moves = getMiddlewareMoves(dragFrom);
       const targetMove = moves.find(m => m.row === row && m.col === col);
       if (targetMove) {
         executeMove(dragFrom, targetMove);
@@ -231,7 +357,7 @@ const GameScreen = ({ config, onBack }) => {
         const isWhite = piece === piece.toUpperCase();
         if ((gameState.turn === 'white' && isWhite) || (gameState.turn === 'black' && !isWhite)) {
           setSelected({ row, col });
-          setValidMoves(getValidMoves(gameState, { row, col }));
+          setValidMoves(getMiddlewareMoves({ row, col }));
         }
       }
       return;
@@ -250,14 +376,14 @@ const GameScreen = ({ config, onBack }) => {
       const isWhite = piece === piece.toUpperCase();
       if ((gameState.turn === 'white' && isWhite) || (gameState.turn === 'black' && !isWhite)) {
         setSelected({ row, col });
-        setValidMoves(getValidMoves(gameState, { row, col }));
+        setValidMoves(getMiddlewareMoves({ row, col }));
         return;
       }
     }
 
     setSelected(null);
     setValidMoves([]);
-  }, [gameState, selected, validMoves, gameOver, thinking, config.mode, promotionPending, executeMove]);
+  }, [gameState, selected, validMoves, gameOver, thinking, config.mode, promotionPending, executeMove, moveMiddleware]);
 
   const resetGame = () => {
     if (timerRef.current) {
@@ -305,6 +431,9 @@ const GameScreen = ({ config, onBack }) => {
 
   return (
     <div className="min-h-screen flex flex-col items-center justify-center p-4">
+      {/* Variant overlay (top slot) — e.g. active-effects bar, shrink timer. */}
+      {overlayTop}
+
       {/* Header */}
       <div className="mb-4 flex items-center gap-4">
         <button onClick={onBack} className="text-slate-300 hover:text-white flex items-center gap-1 transition">
@@ -319,22 +448,29 @@ const GameScreen = ({ config, onBack }) => {
       </div>
 
       {/* Status Bar */}
-      <div className="mb-4 flex items-center gap-2">
-        {checkPos && !gameOver && (
-          <span className="px-3 py-1 bg-red-600 text-white rounded-lg text-sm font-medium flex items-center gap-1 animate-pulse">
-            <AlertTriangle size={16} /> Check!
-          </span>
+      <div className="mb-4 flex flex-col items-center gap-2">
+        {vetoMessage && (
+          <div className="px-4 py-2 bg-red-600 text-white rounded-lg text-sm font-medium flex items-center gap-2 animate-bounce">
+            <AlertTriangle size={16} /> {vetoMessage}
+          </div>
         )}
-        <div className={`px-4 py-2 rounded-lg font-medium transition-all ${
-          gameOver ? 'bg-yellow-500 text-black' 
-            : gameState.turn === 'white' ? 'bg-white text-slate-900' 
-            : 'bg-slate-700 text-white'
-        }`}>
-          {gameOver 
-            ? getGameOverMessage()
-            : thinking 
-              ? '🤔 Computer thinking...' 
-              : `${gameState.turn === 'white' ? '⚪ White' : '⚫ Black'} to move`}
+        <div className="flex items-center gap-2">
+          {checkPos && !gameOver && (
+            <span className="px-3 py-1 bg-red-600 text-white rounded-lg text-sm font-medium flex items-center gap-1 animate-pulse">
+              <AlertTriangle size={16} /> Check!
+            </span>
+          )}
+          <div className={`px-4 py-2 rounded-lg font-medium transition-all ${
+            gameOver ? 'bg-yellow-500 text-black' 
+              : gameState.turn === 'white' ? 'bg-white text-slate-900' 
+              : 'bg-slate-700 text-white'
+          }`}>
+            {gameOver 
+              ? getGameOverMessage()
+              : thinking 
+                ? '🤔 Computer thinking...' 
+                : `${gameState.turn === 'white' ? '⚪ White' : '⚫ Black'} to move`}
+          </div>
         </div>
       </div>
 
@@ -384,7 +520,7 @@ const GameScreen = ({ config, onBack }) => {
             interactive={!gameOver && !thinking && !promotionPending}
             inCheck={checkPos}
             lastMove={lastMove}
-            flipped={false} // FIXED: Always keep board orientation same
+            flipped={flipped}
           />
 
           {/* Mobile Timer - Bottom (White's time) */}
@@ -426,6 +562,9 @@ const GameScreen = ({ config, onBack }) => {
           </button>
         )}
       </div>
+
+      {/* Variant overlay (bottom slot) — e.g. the UNO card hand. */}
+      {overlayBottom}
 
       {/* Move History */}
       {moveHistory.length > 0 && (

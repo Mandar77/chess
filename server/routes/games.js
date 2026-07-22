@@ -2,8 +2,25 @@
 const express = require('express');
 const { authenticateToken } = require('../middleware/auth');
 const { createGame, updateGame, getRecentGames, getGameById } = require('../db/queries');
+const { getAllCardDefinitions } = require('../db/variantQueries');
 
 const router = express.Router();
+
+// Get UNO X CHESS card catalog (public, read-only reference data).
+// IMPORTANT: declared before the GET '/:id' catch-all so '/cards' is not shadowed.
+// No auth: the catalog is non-sensitive and the client needs it to render the card
+// definitions UI even before login. Returns [] if the variant tables are absent.
+router.get('/cards', async (req, res) => {
+  try {
+    const cards = await getAllCardDefinitions();
+    res.json(cards);
+  } catch (error) {
+    // The variant tables may not exist (e.g. variant init was skipped). Degrade
+    // gracefully rather than 500 — UNO mode simply won't have cards to offer.
+    console.error('Get card definitions error:', error.message);
+    res.json([]);
+  }
+});
 
 // Create new game
 router.post('/', authenticateToken, async (req, res) => {
