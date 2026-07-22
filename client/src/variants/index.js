@@ -13,13 +13,14 @@ import uno from './uno';
 import royale from './royale';
 import zombie from './zombie';
 import randomizer from './randomizer';
+import power from './power';
 
 let done = false;
 
 /** Register all built-in variants exactly once (idempotent). */
 export function registerAllVariants() {
   if (done) return;
-  [classic, uno, royale, zombie, randomizer].forEach(registerVariant);
+  [classic, uno, royale, zombie, randomizer, power].forEach(registerVariant);
   done = true;
 }
 
