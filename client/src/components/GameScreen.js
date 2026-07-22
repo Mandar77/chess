@@ -28,9 +28,17 @@ const GameScreen = ({
   aiColor = 'black',
   pendingMoves = null,
   onMovesApplied = null,
+  // Persistence hooks (used only by VariantController for local/AI UNO games).
+  // Defaults keep classic chess identical: fresh board, empty history, no callback.
+  initialGameState = null,
+  initialMoveHistory = null,
+  onStateChange = null,
+  onGameOver = null,
 }) => {
   const { user } = useAuth();
-  const [gameState, setGameState] = useState(cloneGameState(INITIAL_GAME_STATE));
+  const [gameState, setGameState] = useState(
+    () => initialGameState || cloneGameState(INITIAL_GAME_STATE)
+  );
   const [selected, setSelected] = useState(null);
   const [validMoves, setValidMoves] = useState([]);
   const [gameOver, setGameOver] = useState(null);
@@ -38,8 +46,23 @@ const GameScreen = ({
   const [checkPos, setCheckPos] = useState(null);
   const [lastMove, setLastMove] = useState(null);
   const [promotionPending, setPromotionPending] = useState(null);
-  const [moveHistory, setMoveHistory] = useState([]);
+  const [moveHistory, setMoveHistory] = useState(() => initialMoveHistory || []);
   const [vetoMessage, setVetoMessage] = useState(null);
+
+  // Notify the parent (VariantController) whenever the chess state changes, so it
+  // can snapshot the combined game to localStorage. No-op for classic chess.
+  useEffect(() => {
+    if (onStateChange) {
+      onStateChange({ gameState, moveHistory });
+    }
+  }, [gameState, moveHistory, onStateChange]);
+
+  // Notify parent when the game ends (used to clear the persisted snapshot).
+  useEffect(() => {
+    if (gameOver && onGameOver) {
+      onGameOver(gameOver);
+    }
+  }, [gameOver, onGameOver]);
 
   // Apply pending moves from variant cards (e.g. Pawn Riot). These are applied by
   // the CURRENT player as part of playing the card (not their normal move), so they

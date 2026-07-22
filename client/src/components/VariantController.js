@@ -1,13 +1,14 @@
 // File: client/src/components/VariantController.js
 // Composition root and state manager for the UNO X CHESS game mode.
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import GameScreen from './GameScreen';
 import CardHand from './CardHand';
 import ActiveEffectsDisplay from './ActiveEffectsDisplay';
 import { registerAllEffects } from '../variant/cardEffects';
 import { generateDeck, drawCard } from '../variant/deck';
 import { createTurnState, applyCardOnPlay, getEffect } from '../variant/effectEngine';
+import { saveSnapshot, loadSnapshot, clearSnapshot, buildSnapshot } from '../variant/persistence';
 import { INITIAL_GAME_STATE } from '../utils/chessLogic';
 
 const VariantController = ({ config, onBack }) => {
@@ -47,6 +48,17 @@ const VariantController = ({ config, onBack }) => {
   // Reverse: control swap is armed on play, applied at the turn boundary (Fix #3).
   const pendingSwapControlRef = useRef(false);
 
+  // Persistence (M8): the latest chess state reported up by GameScreen, the catalog
+  // (so the snapshot effect can read it without a dep), and the chess state to
+  // restore into GameScreen when resuming a saved game.
+  const chessStateRef = useRef({ gameState: INITIAL_GAME_STATE, moveHistory: [] });
+  const catalogRef = useRef([]);
+  const [restored, setRestored] = useState(null); // { gameState, moveHistory } | null
+  const gameOverRef = useRef(false);
+  // Bumped whenever GameScreen reports a chess-state change, so the snapshot effect
+  // (which reads chess state from a ref) re-runs on every board move too.
+  const [chessTick, setChessTick] = useState(0);
+
   useEffect(() => { deckRef.current = deck; }, [deck]);
   useEffect(() => { whiteHandRef.current = whiteHand; }, [whiteHand]);
   useEffect(() => { blackHandRef.current = blackHand; }, [blackHand]);
@@ -66,6 +78,27 @@ const VariantController = ({ config, onBack }) => {
     let cancelled = false;
 
     const setup = async () => {
+      // 1. Try to resume a saved in-progress game (local/AI only). A snapshot for a
+      //    different opponent type or an invalid/corrupt one is ignored (returns null).
+      const snap = loadSnapshot(config);
+      if (snap && !cancelled) {
+        setDeck(snap.deck);
+        setDiscard(snap.discard || []);
+        setWhiteHand(snap.whiteHand);
+        setBlackHand(snap.blackHand);
+        setCurrentPlayer(snap.currentPlayer);
+        setTurnState(snap.turnState || createTurnState(snap.currentPlayer));
+        setSkips(snap.skips || { white: 0, black: 0 });
+        setHumanColor(snap.humanColor || 'white');
+        setAiColor(snap.aiColor || 'black');
+        setBoardFlipped(!!snap.boardFlipped);
+        setRestored({ gameState: snap.gameState, moveHistory: snap.moveHistory || [] });
+        catalogRef.current = snap.catalog;
+        setCatalogState({ status: 'ready', cards: snap.catalog });
+        return;
+      }
+
+      // 2. No resumable game — fetch the catalog and deal a fresh deck.
       let catalog = [];
       try {
         const res = await fetch('/api/games/cards');
@@ -100,6 +133,7 @@ const VariantController = ({ config, onBack }) => {
         bHand = bDraw.hand;
       }
 
+      catalogRef.current = catalog;
       setDeck(currentDeck);
       setWhiteHand(wHand);
       setBlackHand(bHand);
@@ -111,6 +145,54 @@ const VariantController = ({ config, onBack }) => {
     setup();
     return () => { cancelled = true; };
   }, []);
+
+  // ---------------------------------------------------------------------------
+  // Persistence: stable callback GameScreen uses to report chess state, plus a
+  // snapshot effect that saves the combined state on every relevant change.
+  // ---------------------------------------------------------------------------
+  const handleChessStateChange = useCallback(({ gameState, moveHistory }) => {
+    chessStateRef.current = { gameState, moveHistory };
+    lastGameStateRef.current = gameState;
+    setChessTick(t => t + 1); // trigger the snapshot effect for board-only changes
+  }, []);
+
+  // Game over: a finished game is not resumable, so drop the snapshot.
+  const handleGameOver = useCallback(() => {
+    gameOverRef.current = true;
+    clearSnapshot();
+  }, []);
+
+  // Back to menu: clear the in-progress snapshot so it doesn't silently resume next
+  // time the player opens UNO X CHESS. (If we later want "resume from menu", this is
+  // where that decision would change.)
+  const handleBack = useCallback(() => {
+    clearSnapshot();
+    if (onBack) onBack();
+  }, [onBack]);
+
+  // Save a snapshot whenever variant OR chess state changes (once ready, not over).
+  // Reads chess state from the ref so it always captures the latest board.
+  useEffect(() => {
+    if (catalogState.status !== 'ready' || gameOverRef.current) return;
+    const snapshot = buildSnapshot({
+      config,
+      gameState: chessStateRef.current.gameState,
+      moveHistory: chessStateRef.current.moveHistory,
+      deck,
+      discard,
+      whiteHand,
+      blackHand,
+      currentPlayer,
+      turnState,
+      skips,
+      humanColor,
+      aiColor,
+      boardFlipped,
+      catalog: catalogRef.current,
+    });
+    saveSnapshot(snapshot);
+  }, [config, deck, discard, whiteHand, blackHand, currentPlayer, turnState,
+      skips, humanColor, aiColor, boardFlipped, catalogState.status, chessTick]);
 
   // ---------------------------------------------------------------------------
   // Card Play Handling
@@ -360,7 +442,7 @@ const VariantController = ({ config, onBack }) => {
           still works from the menu.
         </p>
         <button
-          onClick={onBack}
+          onClick={handleBack}
           className="px-4 py-2 bg-slate-600 text-white rounded-lg hover:bg-slate-700 transition"
         >
           Back to Menu
@@ -378,12 +460,16 @@ const VariantController = ({ config, onBack }) => {
       <div className="flex-1 w-full flex items-center justify-center">
         <GameScreen
           config={baseConfig}
-          onBack={onBack}
+          onBack={handleBack}
           moveMiddleware={moveMiddleware}
           flipped={boardFlipped}
           aiColor={aiColor}
           pendingMoves={pendingImmediateMoves}
           onMovesApplied={() => setPendingImmediateMoves(null)}
+          initialGameState={restored ? restored.gameState : null}
+          initialMoveHistory={restored ? restored.moveHistory : null}
+          onStateChange={handleChessStateChange}
+          onGameOver={handleGameOver}
         />
       </div>
 
