@@ -2,8 +2,42 @@
 
 export const PIECES = {
   K: '♔', Q: '♕', R: '♖', B: '♗', N: '♘', P: '♙',
-  k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟'
+  k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟',
+  // Custom variant glyphs (display only — no logic reads these). Zombie Chess:
+  Z: '🧟', z: '🧟'
 };
+
+// ===========================================
+// Custom piece registry (variant extension point)
+// ===========================================
+// The engine understands the six standard pieces. Variants (e.g. Zombie Chess) may
+// register EXTRA piece types keyed by their lowercase letter. This is the ONLY
+// variant-aware seam inside the engine, and it defaults to empty so classic chess is
+// completely unaffected: an unregistered non-standard letter neither moves nor gives
+// check (the pre-existing default behaviour of getValidMoves / canPieceAttack).
+//
+// A custom piece definition:
+//   {
+//     moves(board, pos, isWhite) -> {row,col,type}[]   pseudo-legal target squares
+//     attack(board, from, to, isWhite) -> boolean      does it attack `to`? (check
+//                                                       detection). Omit/false => the
+//                                                       piece never gives check.
+//     glyph: string                                    display glyph (optional)
+//   }
+const customPieces = new Map();
+
+/** Register a custom piece by its lowercase letter. Idempotent (last wins). */
+export const registerCustomPiece = (letter, def) => {
+  customPieces.set(letter.toLowerCase(), def);
+};
+
+/** Look up a custom piece definition by any-case letter, or undefined. */
+export const getCustomPiece = (letter) =>
+  letter ? customPieces.get(letter.toLowerCase()) : undefined;
+
+/** True if a board letter is a registered custom piece. */
+export const isCustomPiece = (letter) =>
+  !!letter && customPieces.has(letter.toLowerCase());
 
 export const INITIAL_BOARD = [
   ['r','n','b','q','k','b','n','r'],
@@ -87,8 +121,14 @@ export const canPieceAttack = (board, from, to, piece) => {
              (Math.abs(dr) === 1 && Math.abs(dc) === 2);
     case 'k':
       return Math.abs(dr) <= 1 && Math.abs(dc) <= 1 && (dr !== 0 || dc !== 0);
-    default:
-      return false;
+    default: {
+      // Custom (variant) piece: it gives check only if its definition says so.
+      const custom = customPieces.get(type);
+      if (custom && typeof custom.attack === 'function') {
+        return custom.attack(board, from, to, isWhite);
+      }
+      return false; // unknown letters never attack (safe default)
+    }
   }
 };
 
@@ -238,7 +278,15 @@ export const getValidMoves = (gameState, pos) => {
     case 'q': addSlidingMoves(board, pos, isWhite, [[0,1],[0,-1],[1,0],[-1,0],[1,1],[1,-1],[-1,1],[-1,-1]], moves); break;
     case 'n': addKnightMoves(board, pos, isWhite, moves); break;
     case 'k': addKingMoves(board, pos, isWhite, castlingRights, moves); break;
-    default: break;
+    default: {
+      // Custom (variant) piece: delegate movement generation to its definition.
+      const custom = customPieces.get(type);
+      if (custom && typeof custom.moves === 'function') {
+        const generated = custom.moves(board, pos, isWhite) || [];
+        generated.forEach(m => moves.push(m));
+      }
+      break;
+    }
   }
 
   return moves.filter(move => {

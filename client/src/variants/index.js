@@ -11,13 +11,14 @@ import { registerVariant } from '../platform/variantRegistry';
 import classic from './classic';
 import uno from './uno';
 import royale from './royale';
+import zombie from './zombie';
 
 let done = false;
 
 /** Register all built-in variants exactly once (idempotent). */
 export function registerAllVariants() {
   if (done) return;
-  [classic, uno, royale].forEach(registerVariant);
+  [classic, uno, royale, zombie].forEach(registerVariant);
   done = true;
 }
 
