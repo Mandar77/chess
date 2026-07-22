@@ -20,7 +20,15 @@ import {
   moveToNotation
 } from '../utils/chessLogic';
 
-const GameScreen = ({ config, onBack }) => {
+const GameScreen = ({
+  config,
+  onBack,
+  moveMiddleware = {},
+  flipped = false,
+  aiColor = 'black',
+  pendingMoves = null,
+  onMovesApplied = null,
+}) => {
   const { user } = useAuth();
   const [gameState, setGameState] = useState(cloneGameState(INITIAL_GAME_STATE));
   const [selected, setSelected] = useState(null);
@@ -31,6 +39,23 @@ const GameScreen = ({ config, onBack }) => {
   const [lastMove, setLastMove] = useState(null);
   const [promotionPending, setPromotionPending] = useState(null);
   const [moveHistory, setMoveHistory] = useState([]);
+  const [vetoMessage, setVetoMessage] = useState(null);
+
+  // Apply pending moves from variant cards (e.g. Pawn Riot)
+  useEffect(() => {
+    if (pendingMoves && pendingMoves.length > 0) {
+      const newState = cloneGameState(gameState);
+      pendingMoves.forEach(m => {
+        applyMoveToBoard(newState, m.from, m.to);
+        const notation = moveToNotation(gameState, m.from, m.to);
+        newState.moves.push({ from: m.from, to: m.to, notation });
+      });
+      setGameState(newState);
+      if (onMovesApplied) {
+        onMovesApplied();
+      }
+    }
+  }, [pendingMoves, onMovesApplied]);
   
   // Timer state
   const initialTime = (config.timeControl || 10) * 60; // Convert minutes to seconds
@@ -49,7 +74,7 @@ const GameScreen = ({ config, onBack }) => {
 
     // Only run timer if game has started, not over, and not thinking (for AI)
     if (!gameStarted || gameOver || promotionPending) return;
-    if (config.mode === 'ai' && gameState.turn === 'black' && thinking) return;
+    if (config.mode === 'ai' && gameState.turn === aiColor && thinking) return;
 
     timerRef.current = setInterval(() => {
       if (gameState.turn === 'white') {
@@ -103,7 +128,7 @@ const GameScreen = ({ config, onBack }) => {
 
   // AI move
   useEffect(() => {
-    if (config.mode === 'ai' && gameState.turn === 'black' && !gameOver && !promotionPending && gameStarted) {
+    if (config.mode === 'ai' && gameState.turn === aiColor && !gameOver && !promotionPending && gameStarted) {
       setThinking(true);
       const timer = setTimeout(() => {
         const aiMove = getAIMove(gameState, config.difficulty);
@@ -117,6 +142,18 @@ const GameScreen = ({ config, onBack }) => {
   }, [gameState.turn, gameOver, promotionPending, config.mode, config.difficulty, gameStarted]);
 
   const executeMove = useCallback((from, to) => {
+    if (moveMiddleware.beforeMove) {
+      const check = moveMiddleware.beforeMove(gameState, from, to);
+      if (check && !check.allow) {
+        setVetoMessage(check.reason || 'Move not allowed by active card effect.');
+        setTimeout(() => setVetoMessage(null), 3000);
+        setSelected(null);
+        setValidMoves([]);
+        return;
+      }
+    }
+    setVetoMessage(null);
+
     // Start game on first move
     if (!gameStarted) {
       setGameStarted(true);
@@ -133,11 +170,22 @@ const GameScreen = ({ config, onBack }) => {
     }
     
     finishMove(newState, notation, from, to);
-  }, [gameState, gameStarted]);
+  }, [gameState, gameStarted, moveMiddleware]);
 
   const finishMove = (newState, notation, from, to) => {
-    newState.turn = newState.turn === 'white' ? 'black' : 'white';
     newState.moves.push({ from, to, notation });
+    
+    let turnEnded = true;
+    if (moveMiddleware.afterMove) {
+      const result = moveMiddleware.afterMove(newState, from, to);
+      if (result && result.turnEnded === false) {
+        turnEnded = false;
+      }
+    }
+
+    if (turnEnded) {
+      newState.turn = newState.turn === 'white' ? 'black' : 'white';
+    }
     
     setGameState(newState);
     setMoveHistory(prev => [...prev, notation]);
@@ -145,7 +193,15 @@ const GameScreen = ({ config, onBack }) => {
     setSelected(null);
     setValidMoves([]);
 
-    const status = getGameStatus(newState);
+    let status = getGameStatus(newState);
+    if (!status.over) {
+      const tempState = { ...newState, turn: newState.turn === 'white' ? 'black' : 'white' };
+      const oppStatus = getGameStatus(tempState);
+      if (oppStatus.over && oppStatus.result === 'checkmate') {
+        status = oppStatus;
+      }
+    }
+
     if (status.over) {
       setGameOver(status);
       saveGame(newState, status);
@@ -212,10 +268,19 @@ const GameScreen = ({ config, onBack }) => {
 
   const handleBoardAction = useCallback((row, col, action, dragFrom) => {
     if (gameOver || thinking || promotionPending) return;
-    if (config.mode === 'ai' && gameState.turn === 'black') return;
+    if (config.mode === 'ai' && gameState.turn === aiColor) return;
+
+    // Helper to get moves and apply middleware transform
+    const getMiddlewareMoves = (fromSquare) => {
+      const baseMoves = getValidMoves(gameState, fromSquare);
+      if (moveMiddleware.transformLegalMoves) {
+        return moveMiddleware.transformLegalMoves(gameState, fromSquare, baseMoves);
+      }
+      return baseMoves;
+    };
 
     if (action === 'drop' && dragFrom) {
-      const moves = getValidMoves(gameState, dragFrom);
+      const moves = getMiddlewareMoves(dragFrom);
       const targetMove = moves.find(m => m.row === row && m.col === col);
       if (targetMove) {
         executeMove(dragFrom, targetMove);
@@ -231,7 +296,7 @@ const GameScreen = ({ config, onBack }) => {
         const isWhite = piece === piece.toUpperCase();
         if ((gameState.turn === 'white' && isWhite) || (gameState.turn === 'black' && !isWhite)) {
           setSelected({ row, col });
-          setValidMoves(getValidMoves(gameState, { row, col }));
+          setValidMoves(getMiddlewareMoves({ row, col }));
         }
       }
       return;
@@ -250,14 +315,14 @@ const GameScreen = ({ config, onBack }) => {
       const isWhite = piece === piece.toUpperCase();
       if ((gameState.turn === 'white' && isWhite) || (gameState.turn === 'black' && !isWhite)) {
         setSelected({ row, col });
-        setValidMoves(getValidMoves(gameState, { row, col }));
+        setValidMoves(getMiddlewareMoves({ row, col }));
         return;
       }
     }
 
     setSelected(null);
     setValidMoves([]);
-  }, [gameState, selected, validMoves, gameOver, thinking, config.mode, promotionPending, executeMove]);
+  }, [gameState, selected, validMoves, gameOver, thinking, config.mode, promotionPending, executeMove, moveMiddleware]);
 
   const resetGame = () => {
     if (timerRef.current) {
@@ -319,22 +384,29 @@ const GameScreen = ({ config, onBack }) => {
       </div>
 
       {/* Status Bar */}
-      <div className="mb-4 flex items-center gap-2">
-        {checkPos && !gameOver && (
-          <span className="px-3 py-1 bg-red-600 text-white rounded-lg text-sm font-medium flex items-center gap-1 animate-pulse">
-            <AlertTriangle size={16} /> Check!
-          </span>
+      <div className="mb-4 flex flex-col items-center gap-2">
+        {vetoMessage && (
+          <div className="px-4 py-2 bg-red-600 text-white rounded-lg text-sm font-medium flex items-center gap-2 animate-bounce">
+            <AlertTriangle size={16} /> {vetoMessage}
+          </div>
         )}
-        <div className={`px-4 py-2 rounded-lg font-medium transition-all ${
-          gameOver ? 'bg-yellow-500 text-black' 
-            : gameState.turn === 'white' ? 'bg-white text-slate-900' 
-            : 'bg-slate-700 text-white'
-        }`}>
-          {gameOver 
-            ? getGameOverMessage()
-            : thinking 
-              ? '🤔 Computer thinking...' 
-              : `${gameState.turn === 'white' ? '⚪ White' : '⚫ Black'} to move`}
+        <div className="flex items-center gap-2">
+          {checkPos && !gameOver && (
+            <span className="px-3 py-1 bg-red-600 text-white rounded-lg text-sm font-medium flex items-center gap-1 animate-pulse">
+              <AlertTriangle size={16} /> Check!
+            </span>
+          )}
+          <div className={`px-4 py-2 rounded-lg font-medium transition-all ${
+            gameOver ? 'bg-yellow-500 text-black' 
+              : gameState.turn === 'white' ? 'bg-white text-slate-900' 
+              : 'bg-slate-700 text-white'
+          }`}>
+            {gameOver 
+              ? getGameOverMessage()
+              : thinking 
+                ? '🤔 Computer thinking...' 
+                : `${gameState.turn === 'white' ? '⚪ White' : '⚫ Black'} to move`}
+          </div>
         </div>
       </div>
 
@@ -384,7 +456,7 @@ const GameScreen = ({ config, onBack }) => {
             interactive={!gameOver && !thinking && !promotionPending}
             inCheck={checkPos}
             lastMove={lastMove}
-            flipped={false} // FIXED: Always keep board orientation same
+            flipped={flipped}
           />
 
           {/* Mobile Timer - Bottom (White's time) */}
