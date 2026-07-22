@@ -16,13 +16,14 @@ import randomizer from './randomizer';
 import power from './power';
 import mayhem from './mayhem';
 import party from './party';
+import chaos from './chaos';
 
 let done = false;
 
 /** Register all built-in variants exactly once (idempotent). */
 export function registerAllVariants() {
   if (done) return;
-  [classic, uno, royale, zombie, randomizer, power, mayhem, party].forEach(registerVariant);
+  [classic, uno, royale, zombie, randomizer, power, mayhem, party, chaos].forEach(registerVariant);
   done = true;
 }
 
