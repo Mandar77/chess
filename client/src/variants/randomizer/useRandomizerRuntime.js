@@ -10,9 +10,16 @@
 import React, { useRef, useState, useCallback } from 'react';
 import { Dices, Eye } from 'lucide-react';
 import { createPRNG } from '../../platform/prng';
-import { RANDOMIZER_EVENTS, pickEvent, eventById } from './events';
+import { BOARD_MODIFIERS, knightOnly, pickModifier, modifierById } from '../../platform/modifiers';
 
 export const EVENT_EVERY = 3; // full turns between events
+
+// Randomizer's event pool: all board modifiers + Knight Fever (the one rule event
+// this variant supports). Other rule modifiers (Frozen, Diagonal Pawns) are left to
+// Chess Mayhem, which handles every rule type.
+const RANDOMIZER_EVENTS = [...BOARD_MODIFIERS, knightOnly];
+const pickEvent = (rng) => pickModifier(rng, RANDOMIZER_EVENTS);
+const eventById = (id) => modifierById(id, RANDOMIZER_EVENTS);
 
 const KNIGHT_OFFSETS = [
   [-2, -1], [-2, 1], [-1, -2], [-1, 2], [1, -2], [1, 2], [2, -1], [2, 1],
@@ -127,5 +134,3 @@ export function useRandomizerRuntime({ resumePayload }) {
 
   return { moveMiddleware, getPersistencePayload, renderOverlay };
 }
-
-export { RANDOMIZER_EVENTS };
