@@ -1,7 +1,7 @@
 # UNO X CHESS — Implementation Status
 
 > Working branch: **`feature/uno-chess`** (off `main`). Nothing pushed yet.
-> Last updated: 2026-06-25.
+> Last updated: 2026-07-22. Status: M0–M7 implemented + reviewed; ready for manual verification.
 
 UNO X CHESS is an optional game mode layered on top of the existing chess app via
 **composition, not forks**. Classic chess is untouched and carries near-zero overhead.
@@ -58,16 +58,37 @@ App.js (mode==='uno')
   emit correct onPlay directives (engine wiring deferred to M6/M7).
 - **21 passing tests.** Run: `cd client && CI=true npx react-scripts test --watchAll=false src/variant`
 
+### M3–M7 — Deck, hand UI, middleware, card effects (`683667a` + fixes `b7775f1`)
+Authored in Google Antigravity, then reviewed and fixed.
+- `variant/deck.js`: seeded LCG PRNG, rarity-weighted deck (common×4 / uncommon×2 /
+  rare×1), `drawCard` with 5-card cap. **Catalog is passed in** (fetched from the
+  server), not imported — no client duplication.
+- `variant/cardEffects/movement.js`: Knight Fever / Tiny Queen / Pawn Riot via
+  `transformLegalMoves` + `onPlay`, post-processing the engine's moves (engine untouched).
+- `GameScreen.js`: `moveMiddleware` (before/after/transformLegalMoves) wired into
+  the `executeMove`/`finishMove` funnel; defaults keep classic chess identical.
+- `VariantController.js`: deck/hand/effect/turn state; fetches catalog from
+  `/api/games/cards` (loading spinner + error state); skip/reverse/trade directives.
+- `CardHand.js`, `ActiveEffectsDisplay.js`: hand + active-effect UI.
+
+**Review fixes applied (`b7775f1`):**
+1. finishMove evaluates terminal status against the **opponent of the mover** →
+   checkmate detected correctly mid bonus-move combo.
+2. Pawn Riot routes through the same terminal check (+ correct notation/history).
+3. Reverse control swap **deferred to the turn boundary** (no human lockout / AI
+   hijack in vs-AI).
+4. Trade Hands swaps via explicit setters (no nested setState / stale ref).
+6. Removed duplicated client `cardDefinitions.js`; catalog fetched from server.
+
+**37 tests passing.** Run: `cd client && CI=true npx react-scripts test --watchAll=false src/variant`
+
 ## To-do (next milestones)
 
 | # | Milestone | Notes |
 |---|---|---|
-| **M3** | Deck + hand (local state) | Seeded deterministic deck from `games.variant_seed` (PRNG, NOT `Math.random` — keep replay reproducible). Draw, hand cap. Pure + tested. |
-| **M4** | Hand UI | `CardHand` rendered as a **sibling** of `<ChessBoard>` inside VariantController (ChessBoard has no children slot). Fetch catalog from `/api/games/cards`. |
-| **M5** | `moveMiddleware` in GameScreen | Add ONE optional prop; call `before` in `executeMove`, `after` in `finishMove`. Default identity → classic regression-free. **Re-verify classic chess + AI here.** |
-| **M6** | Bonus-move engine | Wire `bonus_moves`/`skip_opponent`/`reverse`/`trade_hands` directives into the turn loop (multi-move turns, skip, control swap, hand swap). |
-| **M7** | Movement cards | Implement `transformLegalMoves` for Knight Fever / Tiny Queen / Pawn Riot by **post-processing `getValidMoves` output** — do NOT edit `chessLogic.js`. |
-| **M8+** | Persistence, then Online | Extract a shared `useChessGame` hook (GameScreen↔OnlineGame are copy-paste twins) before online; make server authoritative for hands/deck. Fog of War flagged high-cost. |
+| **Verify** | Manual playthrough | Run the app; play each card type vs AI + local. Confirm classic chess + AI still normal. (Automated tests cover pure logic, not the React wiring.) |
+| **M8** | Persistence | Save/restore in-progress variant games (deck/hands/effects keyed to `game_id`); currently local-only, lost on refresh. |
+| **M9+** | Online | Extract a shared `useChessGame` hook (GameScreen↔OnlineGame are copy-paste twins) before online; make server authoritative for hands/deck. Fog of War flagged high-cost. |
 
 ## Open design questions (carried forward)
 
