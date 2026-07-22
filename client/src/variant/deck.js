@@ -5,19 +5,10 @@
 // (GET /api/games/cards) and passed in, so the DB remains the single source of
 // truth for card data (no client-side duplication). generateDeck stays pure.
 
-/**
- * Simple Linear Congruential Generator (LCG) for deterministic PRNG.
- * Safe, fast, and does not require third-party libraries.
- * @param {number} seed
- * @returns {function} random generator returning a float [0, 1)
- */
-export function createPRNG(seed) {
-  let s = seed;
-  return function () {
-    s = (s * 9301 + 49297) % 233280;
-    return s / 233280;
-  };
-}
+// The seeded PRNG now lives in the shared platform module (used by UNO + Randomizer).
+// Imported for internal use and re-exported for backwards compatibility.
+import { createPRNG } from '../platform/prng';
+export { createPRNG };
 
 /**
  * Shuffles an array in place (purely cloned) using the provided PRNG.
