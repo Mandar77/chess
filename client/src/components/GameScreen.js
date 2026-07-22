@@ -41,16 +41,36 @@ const GameScreen = ({
   const [moveHistory, setMoveHistory] = useState([]);
   const [vetoMessage, setVetoMessage] = useState(null);
 
-  // Apply pending moves from variant cards (e.g. Pawn Riot)
+  // Apply pending moves from variant cards (e.g. Pawn Riot). These are applied by
+  // the CURRENT player as part of playing the card (not their normal move), so they
+  // can only checkmate the OPPONENT — we run the same terminal check here. Notation
+  // is computed against the accumulating newState so batched advances read correctly
+  // (Fix #2, #5).
   useEffect(() => {
     if (pendingMoves && pendingMoves.length > 0) {
       const newState = cloneGameState(gameState);
+      const moverColor = newState.turn;
+      const opponentColor = moverColor === 'white' ? 'black' : 'white';
+      const appliedNotations = [];
+
       pendingMoves.forEach(m => {
+        const notation = moveToNotation(newState, m.from, m.to); // against mutating state
         applyMoveToBoard(newState, m.from, m.to);
-        const notation = moveToNotation(gameState, m.from, m.to);
         newState.moves.push({ from: m.from, to: m.to, notation });
+        appliedNotations.push(notation);
       });
+
       setGameState(newState);
+      setMoveHistory(prev => [...prev, ...appliedNotations]);
+
+      // Did the mass advance checkmate/stalemate the opponent?
+      const probeState = { ...newState, turn: opponentColor };
+      const status = getGameStatus(probeState);
+      if (status.over) {
+        setGameOver(status);
+        saveGame(newState, status);
+      }
+
       if (onMovesApplied) {
         onMovesApplied();
       }
@@ -174,7 +194,15 @@ const GameScreen = ({
 
   const finishMove = (newState, notation, from, to) => {
     newState.moves.push({ from, to, notation });
-    
+
+    // The side that just moved (captured BEFORE any turn flip). A move can only
+    // ever checkmate/stalemate the OPPONENT of the mover, never the mover — so
+    // terminal status is always evaluated against the opponent, regardless of
+    // whether a card kept this turn open (bonus moves). This is what makes
+    // "checkmate immediately ends the game" hold mid-combo. (Fix #1)
+    const moverColor = newState.turn;
+    const opponentColor = moverColor === 'white' ? 'black' : 'white';
+
     let turnEnded = true;
     if (moveMiddleware.afterMove) {
       const result = moveMiddleware.afterMove(newState, from, to);
@@ -184,23 +212,20 @@ const GameScreen = ({
     }
 
     if (turnEnded) {
-      newState.turn = newState.turn === 'white' ? 'black' : 'white';
+      newState.turn = opponentColor;
     }
-    
+
     setGameState(newState);
     setMoveHistory(prev => [...prev, notation]);
     setLastMove({ from, to });
     setSelected(null);
     setValidMoves([]);
 
-    let status = getGameStatus(newState);
-    if (!status.over) {
-      const tempState = { ...newState, turn: newState.turn === 'white' ? 'black' : 'white' };
-      const oppStatus = getGameStatus(tempState);
-      if (oppStatus.over && oppStatus.result === 'checkmate') {
-        status = oppStatus;
-      }
-    }
+    // Evaluate terminal status against the opponent of the mover. getGameStatus
+    // reads gameState.turn, so probe with a shallow clone set to the opponent
+    // (works whether or not the real turn was flipped above).
+    const probeState = { ...newState, turn: opponentColor };
+    const status = getGameStatus(probeState);
 
     if (status.over) {
       setGameOver(status);

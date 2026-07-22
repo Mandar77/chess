@@ -29,6 +29,11 @@ const VariantController = ({ config, onBack }) => {
   const [boardFlipped, setBoardFlipped] = useState(false);
   const [pendingImmediateMoves, setPendingImmediateMoves] = useState(null);
 
+  // Card catalog is fetched from the server (single source of truth). While it
+  // loads we show a spinner; if it fails we surface an error rather than deal an
+  // empty deck silently.
+  const [catalogState, setCatalogState] = useState({ status: 'loading', cards: [] });
+
   // Ref system to avoid stale closures in GameScreen's asynchronous callbacks
   const deckRef = useRef([]);
   const whiteHandRef = useRef([]);
@@ -39,6 +44,8 @@ const VariantController = ({ config, onBack }) => {
   const humanColorRef = useRef('white');
   const aiColorRef = useRef('black');
   const lastGameStateRef = useRef(INITIAL_GAME_STATE);
+  // Reverse: control swap is armed on play, applied at the turn boundary (Fix #3).
+  const pendingSwapControlRef = useRef(false);
 
   useEffect(() => { deckRef.current = deck; }, [deck]);
   useEffect(() => { whiteHandRef.current = whiteHand; }, [whiteHand]);
@@ -50,36 +57,59 @@ const VariantController = ({ config, onBack }) => {
   useEffect(() => { aiColorRef.current = aiColor; }, [aiColor]);
 
   // ---------------------------------------------------------------------------
-  // Initialization
+  // Initialization — fetch the card catalog from the server, then build the deck.
   // ---------------------------------------------------------------------------
   useEffect(() => {
-    // 1. Ensure all card effect handlers are registered
+    // Register effect handlers up front (idempotent).
     registerAllEffects();
 
-    // 2. Generate a fresh, shuffled deck
-    const seed = Math.floor(Math.random() * 1000000);
-    const initialDeck = generateDeck(seed);
+    let cancelled = false;
 
-    // 3. Deal starting hands of 3 cards to White and Black
-    let currentDeck = initialDeck;
-    let wHand = [];
-    let bHand = [];
+    const setup = async () => {
+      let catalog = [];
+      try {
+        const res = await fetch('/api/games/cards');
+        if (!res.ok) throw new Error(`catalog fetch failed: ${res.status}`);
+        catalog = await res.json();
+      } catch (err) {
+        if (!cancelled) setCatalogState({ status: 'error', cards: [] });
+        console.error('UNO X CHESS: failed to load card catalog:', err.message);
+        return;
+      }
+      if (cancelled) return;
 
-    for (let i = 0; i < 3; i++) {
-      const wDraw = drawCard(currentDeck, wHand, 5);
-      currentDeck = wDraw.deck;
-      wHand = wDraw.hand;
+      if (!Array.isArray(catalog) || catalog.length === 0) {
+        setCatalogState({ status: 'error', cards: [] });
+        return;
+      }
 
-      const bDraw = drawCard(currentDeck, bHand, 5);
-      currentDeck = bDraw.deck;
-      bHand = bDraw.hand;
-    }
+      // Deterministic deck from a random per-game seed (kept for replay/debug).
+      const seed = Math.floor(Math.random() * 1000000);
+      let currentDeck = generateDeck(seed, catalog);
 
-    setDeck(currentDeck);
-    setWhiteHand(wHand);
-    setBlackHand(bHand);
-    setCurrentPlayer('white');
-    setTurnState(createTurnState('white'));
+      // Deal starting hands of 3 cards to White and Black.
+      let wHand = [];
+      let bHand = [];
+      for (let i = 0; i < 3; i++) {
+        const wDraw = drawCard(currentDeck, wHand, 5);
+        currentDeck = wDraw.deck;
+        wHand = wDraw.hand;
+
+        const bDraw = drawCard(currentDeck, bHand, 5);
+        currentDeck = bDraw.deck;
+        bHand = bDraw.hand;
+      }
+
+      setDeck(currentDeck);
+      setWhiteHand(wHand);
+      setBlackHand(bHand);
+      setCurrentPlayer('white');
+      setTurnState(createTurnState('white'));
+      setCatalogState({ status: 'ready', cards: catalog });
+    };
+
+    setup();
+    return () => { cancelled = true; };
   }, []);
 
   // ---------------------------------------------------------------------------
@@ -109,18 +139,25 @@ const VariantController = ({ config, onBack }) => {
 
     // 3. Handle specific play directives
     if (directive.swapControl) {
-      // Reverse: Swap sides of board
-      setHumanColor(prev => (prev === 'white' ? 'black' : 'white'));
-      setAiColor(prev => (prev === 'white' ? 'black' : 'white'));
+      // Reverse: control swaps sides. We DEFER the actual humanColor/aiColor swap
+      // to the turn boundary (applied in afterMove when the turn ends) rather than
+      // applying it mid-turn. Applying it immediately would make aiColor equal the
+      // color the human is currently moving as, locking the human out and letting
+      // the AI effect fire on the human's own turn (Fix #3). The board flip is
+      // purely visual, so it's safe to toggle now.
+      pendingSwapControlRef.current = true;
       setBoardFlipped(prev => !prev);
     }
 
     if (directive.tradeHands) {
-      // Swap Hands between players
-      setWhiteHand(prevWhite => {
-        setBlackHand(prevBlack => prevWhite);
-        return blackHandRef.current;
-      });
+      // Swap hands between players. Read both current hands from refs and set each
+      // explicitly — no nested setState / stale-ref (Fix #4). Note: the card just
+      // played was already removed from the current player's hand above, so the
+      // opponent receives the post-play hand, which is the intended behaviour.
+      const currentWhite = whiteHandRef.current;
+      const currentBlack = blackHandRef.current;
+      setWhiteHand(currentBlack);
+      setBlackHand(currentWhite);
     }
 
     if (directive.skipOpponentTurns > 0) {
@@ -238,6 +275,15 @@ const VariantController = ({ config, onBack }) => {
           setTurnState(newTS);
           setCurrentPlayer(opponentColor);
 
+          // Apply a deferred Reverse control swap now that control passes to the
+          // other side (Fix #3). Doing it here keeps aiColor/humanColor consistent
+          // with gameState.turn throughout the turn that played the card.
+          if (pendingSwapControlRef.current) {
+            pendingSwapControlRef.current = false;
+            setHumanColor(prev => (prev === 'white' ? 'black' : 'white'));
+            setAiColor(prev => (prev === 'white' ? 'black' : 'white'));
+          }
+
           return { turnEnded: true };
         }
       } else {
@@ -294,6 +340,34 @@ const VariantController = ({ config, onBack }) => {
   const showHandColor = isVsAI ? humanColor : currentPlayer;
   const isHandInteractive = isVsAI ? currentPlayer === humanColor : true;
   const currentHand = showHandColor === 'white' ? whiteHand : blackHand;
+
+  // Gate the game on the catalog: spinner while loading, a clear message on error
+  // (so we never silently deal an empty deck).
+  if (catalogState.status === 'loading') {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-4 text-white">
+        <div className="animate-spin rounded-full h-12 w-12 border-4 border-fuchsia-500 border-t-transparent" />
+        <p className="text-slate-300">🃏 Shuffling the UNO X CHESS deck…</p>
+      </div>
+    );
+  }
+  if (catalogState.status === 'error') {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-4 p-4 text-center">
+        <p className="text-white text-lg font-semibold">Couldn’t load the card deck</p>
+        <p className="text-slate-400 text-sm max-w-md">
+          The card catalog is unavailable, so UNO X CHESS can’t start. Classic chess
+          still works from the menu.
+        </p>
+        <button
+          onClick={onBack}
+          className="px-4 py-2 bg-slate-600 text-white rounded-lg hover:bg-slate-700 transition"
+        >
+          Back to Menu
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="variant-controller min-h-screen flex flex-col items-center justify-between pb-8">

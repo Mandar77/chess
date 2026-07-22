@@ -1,7 +1,9 @@
 // File: client/src/variant/deck.js
 // Deterministic deck generation, shuffling, and drawing logic.
-
-import { CARD_DEFINITIONS } from './cardDefinitions';
+//
+// The card catalog is NOT imported here — it is fetched from the server
+// (GET /api/games/cards) and passed in, so the DB remains the single source of
+// truth for card data (no client-side duplication). generateDeck stays pure.
 
 /**
  * Simple Linear Congruential Generator (LCG) for deterministic PRNG.
@@ -34,24 +36,23 @@ export function shuffle(array, prng) {
   return shuffled;
 }
 
+// Number of copies of each card, by rarity.
+const RARITY_COUNTS = { common: 4, uncommon: 2, rare: 1 };
+
 /**
  * Generates a full game deck of cards, weighted by rarity and shuffled with a seed.
- *   - Common: 4 copies
- *   - Uncommon: 2 copies
- *   - Rare: 1 copy
+ *   - Common: 4 copies · Uncommon: 2 · Rare: 1
  * @param {number} seed
+ * @param {Array} catalog card definitions (fetched from the server). Each entry
+ *   must have card_id, rarity, and effect_json.
  * @returns {Array} List of card instances, each with a unique instance_id
  */
-export function generateDeck(seed = 12345) {
+export function generateDeck(seed = 12345, catalog = []) {
   const rawDeck = [];
   let instanceCounter = 0;
 
-  for (const cardDef of CARD_DEFINITIONS) {
-    let count = 0;
-    if (cardDef.rarity === 'common') count = 4;
-    else if (cardDef.rarity === 'uncommon') count = 2;
-    else if (cardDef.rarity === 'rare') count = 1;
-
+  for (const cardDef of catalog) {
+    const count = RARITY_COUNTS[cardDef.rarity] || 0;
     for (let i = 0; i < count; i++) {
       rawDeck.push({
         ...cardDef,
