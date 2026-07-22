@@ -28,12 +28,16 @@ const GameScreen = ({
   aiColor = 'black',
   pendingMoves = null,
   onMovesApplied = null,
-  // Persistence hooks (used only by VariantController for local/AI UNO games).
+  // Persistence hooks (used by the Variant Host for local/AI variant games).
   // Defaults keep classic chess identical: fresh board, empty history, no callback.
   initialGameState = null,
   initialMoveHistory = null,
   onStateChange = null,
   onGameOver = null,
+  // Platform hooks (used by the Variant Host). Defaults keep classic chess identical.
+  victoryOverride = null, // (gameState, defaultStatus) => status | null
+  overlayTop = null,      // ReactNode rendered above the board
+  overlayBottom = null,   // ReactNode rendered below the board
 }) => {
   const { user } = useAuth();
   const [gameState, setGameState] = useState(
@@ -49,8 +53,8 @@ const GameScreen = ({
   const [moveHistory, setMoveHistory] = useState(() => initialMoveHistory || []);
   const [vetoMessage, setVetoMessage] = useState(null);
 
-  // Notify the parent (VariantController) whenever the chess state changes, so it
-  // can snapshot the combined game to localStorage. No-op for classic chess.
+  // Notify the parent (Variant Host) whenever the chess state changes, so it can
+  // snapshot the combined game to localStorage. No-op for classic chess.
   useEffect(() => {
     if (onStateChange) {
       onStateChange({ gameState, moveHistory });
@@ -248,7 +252,16 @@ const GameScreen = ({
     // reads gameState.turn, so probe with a shallow clone set to the opponent
     // (works whether or not the real turn was flipped above).
     const probeState = { ...newState, turn: opponentColor };
-    const status = getGameStatus(probeState);
+    const defaultStatus = getGameStatus(probeState);
+
+    // A variant may override win/draw detection (e.g. Royale "last king alive").
+    // It receives the engine's default status and returns a variant status or null
+    // to keep the default. Classic chess passes victoryOverride=null -> unchanged.
+    let status = defaultStatus;
+    if (victoryOverride) {
+      const overridden = victoryOverride(newState, defaultStatus);
+      if (overridden) status = overridden;
+    }
 
     if (status.over) {
       setGameOver(status);
@@ -418,6 +431,9 @@ const GameScreen = ({
 
   return (
     <div className="min-h-screen flex flex-col items-center justify-center p-4">
+      {/* Variant overlay (top slot) — e.g. active-effects bar, shrink timer. */}
+      {overlayTop}
+
       {/* Header */}
       <div className="mb-4 flex items-center gap-4">
         <button onClick={onBack} className="text-slate-300 hover:text-white flex items-center gap-1 transition">
@@ -546,6 +562,9 @@ const GameScreen = ({
           </button>
         )}
       </div>
+
+      {/* Variant overlay (bottom slot) — e.g. the UNO card hand. */}
+      {overlayBottom}
 
       {/* Move History */}
       {moveHistory.length > 0 && (

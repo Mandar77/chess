@@ -4,10 +4,14 @@
 import React, { useState, useEffect } from 'react';
 import { io } from 'socket.io-client';
 import MainMenu from './components/MainMenu';
-import GameScreen from './components/GameScreen';
 import GameHistory from './components/GameHistory';
 import OnlineGame from './components/OnlineGame';
-import VariantController from './components/VariantController';
+import VariantHost from './platform/VariantHost';
+import { registerAllVariants } from './variants';
+
+// Register all game-mode plugins once, before anything renders. Adding a variant
+// never touches this file — it plugs into the registry via ./variants/index.js.
+registerAllVariants();
 import { AuthProvider } from './context/AuthContext';
 
 // ===========================================
@@ -86,12 +90,12 @@ function App() {
 
   const startGame = (config) => {
     setGameConfig(config);
-    if (config.mode === 'online') {
+    // Online (any variant) still uses the dedicated multiplayer component; everything
+    // else — every variant, including Classic — runs through the generic VariantHost.
+    if (config.opponent === 'online') {
       setScreen('online');
-    } else if (config.mode === 'uno') {
-      setScreen('uno');
     } else {
-      setScreen('game');
+      setScreen('play');
     }
   };
 
@@ -142,23 +146,16 @@ function App() {
           />
         )}
         
-        {screen === 'game' && gameConfig && (
-          <GameScreen 
-            config={gameConfig}
-            onBack={goToMenu}
-          />
-        )}
-        
-        {screen === 'online' && socket && (
-          <OnlineGame
-            socket={socket}
+        {screen === 'play' && gameConfig && (
+          <VariantHost
             config={gameConfig}
             onBack={goToMenu}
           />
         )}
 
-        {screen === 'uno' && gameConfig && (
-          <VariantController
+        {screen === 'online' && socket && (
+          <OnlineGame
+            socket={socket}
             config={gameConfig}
             onBack={goToMenu}
           />
